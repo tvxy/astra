@@ -42,13 +42,14 @@ esac
 
 if [[ $EUID -ne 0 ]]; then
     if [[ "$streamed_install" == true ]]; then
-        echo 'Run the streamed installer with curl ... | sudo bash.' >&2
+        echo 'Root privileges are required. Run the streamed installer with curl ... | sudo bash.' >&2
         exit 1
     fi
     if ! command -v sudo >/dev/null 2>&1; then
         echo 'sudo is required. Run this script as root to prepare the environment.' >&2
         exit 1
     fi
+    echo 'Requesting root privileges through sudo.'
     exec sudo /usr/bin/env \
         ASTRA_USER="${ASTRA_USER:-}" \
         ASTRA_PORT="${ASTRA_PORT:-}" \
@@ -61,9 +62,6 @@ if (( $# > 1 )) || [[ ${1:-} != '' && ${1:-} != --local ]]; then
     echo 'Usage: install.sh [--local]' >&2
     exit 1
 fi
-
-exec 9>/run/lock/astra-install.lock
-flock -n 9 || { echo 'Another Astra installation is running.' >&2; exit 1; }
 
 cat <<'BANNER'
      _        _
@@ -78,10 +76,15 @@ BANNER
 
 show_step() {
     step_name=$2
-    printf '\n[%s/6] %s\n' "$1" "$step_name"
+    printf '\n[%s/7] %s\n' "$1" "$step_name"
 }
 
-show_step 1 'Choose the Linux account'
+show_step 1 'Check root privileges'
+echo 'Root privileges confirmed (UID 0).'
+exec 9>/run/lock/astra-install.lock
+flock -n 9 || { echo 'Another Astra installation is running.' >&2; exit 1; }
+
+show_step 2 'Choose the Linux account'
 install_dir=/opt/astra
 data="$install_dir/data"
 binary="$install_dir/astra"
@@ -208,13 +211,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
-show_step 2 'Install Ubuntu dependencies'
+show_step 3 'Install Ubuntu dependencies'
 if ! { apt-get update && apt-get install -y ca-certificates curl xz-utils ufw sudo sqlite3 jq iproute2 build-essential procps file git; } > "$work/apt.log" 2>&1; then
     tail -n 40 "$work/apt.log" >&2
     exit 1
 fi
 
-show_step 3 'Get and verify Astra'
+show_step 4 'Get and verify Astra'
 if [[ ${1:-} == --local ]]; then
     install -m755 build/astra "$work/astra"
     printf 'Local build: %s\n' "$arch"
@@ -255,7 +258,7 @@ else
 fi
 test -s "$work/astra"
 
-show_step 4 'Set up the Linux account and Homebrew'
+show_step 5 'Set up the Linux account and Homebrew'
 new_user=false
 set_linux_password=false
 if id "$run_user" >/dev/null 2>&1; then
@@ -347,7 +350,7 @@ run_astra env PATH="$brew_prefix/bin:$brew_prefix/sbin:/usr/bin:/bin" NONINTERAC
 run_astra "$brew_prefix/bin/tmux" -V
 run_astra "$brew_prefix/bin/bun" --version
 
-show_step 5 'Configure and start Astra'
+show_step 6 'Configure and start Astra'
 install -d -o root -g root -m755 /etc/astra
 install -d -o root -g root -m700 "$install_dir/previous"
 backup=$(mktemp -d "$install_dir/previous/upgrade.XXXXXX")
@@ -422,7 +425,7 @@ if [[ -z "$password_configured" ]]; then
 fi
 systemctl daemon-reload
 systemctl start astra.service
-show_step 6 'Verify the service'
+show_step 7 'Verify the service'
 healthy=false
 for attempt in {1..15}; do
     if systemctl is-active --quiet astra.service &&
