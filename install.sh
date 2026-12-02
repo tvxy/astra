@@ -157,6 +157,18 @@ BANNER
         fi
     fi
 
+    generate_password() {
+        local candidate
+        while true; do
+            candidate=$(head -c 24 /dev/urandom | base64 | LC_ALL=C tr -dc 'A-Za-z0-9')
+            candidate=${candidate:0:16}
+            if [[ ${#candidate} -eq 16 && "$candidate" == *[A-Z]* && "$candidate" == *[a-z]* && "$candidate" == *[0-9]* ]]; then
+                printf '%s\n' "$candidate"
+                return
+            fi
+        done
+    }
+
     run_astra() (
         cd -- "$run_home" || exit 1
         if [[ ${1:-} == --stdin ]]; then
@@ -174,6 +186,8 @@ BANNER
     stopped=false
     installed=false
     generated_user_password=''
+    generated_web_password=''
+    web_password_saved=false
     cleanup() {
         local status=$?
         set +e
@@ -211,6 +225,10 @@ BANNER
         fi
         if ((status != 0)) && [[ -n "$generated_user_password" ]]; then
             printf 'On retry, select %s and choose to set a new Linux password. You can also reset it with sudo passwd %s.\n' "$run_user" "$run_user" >&2
+        fi
+        if ((status != 0)) && [[ "$web_password_saved" == true && -n "$generated_web_password" ]] &&
+            [[ "$installed" == true || ! -f "$backup/astra.db" ]]; then
+            printf 'The generated web panel password was saved: %s\n' "$generated_web_password" >&2
         fi
         rm -rf -- "$work"
         exit "$status"
@@ -287,15 +305,8 @@ BANNER
         prompt -rsp "Linux password for $run_user (press Enter to generate a 16-character password): " linux_password
         printf '\n'
         if [[ -z "$linux_password" ]]; then
-            while true; do
-                candidate=$(head -c 24 /dev/urandom | base64 | LC_ALL=C tr -dc 'A-Za-z0-9')
-                linux_password=${candidate:0:16}
-                if [[ ${#linux_password} -eq 16 && "$linux_password" == *[A-Z]* && "$linux_password" == *[a-z]* && "$linux_password" == *[0-9]* ]]; then
-                    break
-                fi
-            done
+            linux_password=$(generate_password)
             generated_user_password=$linux_password
-            unset candidate
         else
             prompt -rsp 'Repeat the Linux password: ' repeat_linux_password
             printf '\n'
@@ -378,8 +389,13 @@ BANNER
     fi
     if [[ -z "$password_configured" ]]; then
         while true; do
-            prompt -rsp 'Set the web login password (12-72 bytes): ' password
+            prompt -rsp 'Web panel password (12-72 bytes, or press Enter to generate): ' password
             printf '\n'
+            if [[ -z "$password" ]]; then
+                password=$(generate_password)
+                generated_web_password=$password
+                break
+            fi
             password_bytes=$(printf '%s' "$password" | wc -c)
             if ((password_bytes < 12 || password_bytes > 72)); then
                 echo 'The web login password must be 12-72 bytes.' >&2
@@ -427,6 +443,7 @@ UNIT
     install -o root -g root -m644 "$work/astra.service" "$unit"
     if [[ -z "$password_configured" ]]; then
         printf '%s\n' "$password" | run_astra --stdin "$binary" --data "$data" --set-password-stdin
+        web_password_saved=true
         unset password
     fi
     systemctl daemon-reload
@@ -434,14 +451,19 @@ UNIT
     show_step 7 'Verify the service'
     healthy=false
     for attempt in {1..15}; do
-        if systemctl is-active --quiet astra.service &&
-            curl --noproxy '*' -fsS --max-time 2 "http://$health_host:$port/api/auth" | jq -e '.configured == true' >/dev/null; then
+        if systemctl is-active --quiet astra.service && {
+            curl --noproxy '*' -fsS --max-time 2 "http://$health_host:$port/api/auth" |
+                jq -e '.configured == true' >/dev/null
+        } 2>"$work/health-check.log"; then
             healthy=true
             break
         fi
         sleep 1
     done
     if [[ "$healthy" != true ]]; then
+        if [[ -s "$work/health-check.log" ]]; then
+            cat "$work/health-check.log" >&2
+        fi
         echo 'Astra did not pass its local health check. See journalctl -u astra for details.' >&2
         exit 1
     fi
@@ -478,13 +500,25 @@ UNIT
             ;;
     esac
     printf '\nAstra installed successfully\n'
-    printf 'Web login: http://%s:%s/\n' "$login_host" "$port"
-    printf 'Linux user: %s\n' "$run_user"
-    printf 'Data directory: %s\n' "$data"
-    if [[ -n "$generated_user_password" ]]; then
-        printf 'Generated Linux password: %s\n' "$generated_user_password"
-        unset generated_user_password
+    printf '\nWeb panel\n  Address: http://%s:%s/\n' "$login_host" "$port"
+    if [[ -n "$generated_web_password" ]]; then
+        printf '  Generated password: %s\n' "$generated_web_password"
+        unset generated_web_password
+    elif [[ -n "$password_configured" ]]; then
+        printf '  Password: Existing web password unchanged.\n'
+    else
+        printf '  Password: Use the web password you set.\n'
     fi
+    printf '\nLinux account\n  Username: %s\n' "$run_user"
+    if [[ -n "$generated_user_password" ]]; then
+        printf '  Generated password: %s\n' "$generated_user_password"
+        unset generated_user_password
+    elif [[ "$set_linux_password" == true ]]; then
+        printf '  Password: Use the Linux password you set.\n'
+    else
+        printf '  Password: Existing Linux password unchanged.\n'
+    fi
+    printf '\nData directory: %s\n' "$data"
 }
 
 if [[ "$streamed_install" == true ]]; then
