@@ -153,9 +153,10 @@ if [[ "$was_active" == false || "${installed_listen##*:}" != "$port" ]]; then
     fi
 fi
 
-run_astra() {
+run_astra() (
+    cd -- "$run_home" || exit 1
     sudo -u "$run_user" env HOME="$run_home" "$@"
-}
+)
 
 work=$(mktemp -d)
 backup=''
@@ -341,10 +342,10 @@ if [[ ! -x "$brew_bin" ]]; then
 fi
 install -d -o root -g root -m755 /opt/astra
 install -d -o "$run_user" -g "$(id -gn "$run_user")" -m700 "$data"
-sudo -u "$run_user" env HOME="$run_home" PATH="$brew_prefix/bin:$brew_prefix/sbin:/usr/bin:/bin" NONINTERACTIVE=1 HOMEBREW_NO_SUDO=1 \
+run_astra env PATH="$brew_prefix/bin:$brew_prefix/sbin:/usr/bin:/bin" NONINTERACTIVE=1 HOMEBREW_NO_SUDO=1 \
     "$brew_bin" install --formula tmux bun
-sudo -u "$run_user" env HOME="$run_home" "$brew_prefix/bin/tmux" -V
-sudo -u "$run_user" env HOME="$run_home" "$brew_prefix/bin/bun" --version
+run_astra "$brew_prefix/bin/tmux" -V
+run_astra "$brew_prefix/bin/bun" --version
 
 show_step 5 'Configure and start Astra'
 install -d -o root -g root -m755 /etc/astra
